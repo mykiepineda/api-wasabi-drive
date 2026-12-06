@@ -98,7 +98,7 @@ const summary = (category, counts = {}) => ({
   failed: 0,
   ...counts,
 });
-const makeAuditPair = (job, auditPath, eventId) => {
+const makeAuditPair = (job, auditPath, eventId, outcome = "generated") => {
   const derivedKey = createThumbnailKey({
     sourceRegion: job.scope.sourceRegion,
     sourceBucket: job.scope.sourceBucket,
@@ -121,7 +121,7 @@ const makeAuditPair = (job, auditPath, eventId) => {
   appendAuditRecord(auditPath, {
     ...common,
     type: "write-outcome",
-    outcome: "generated",
+    outcome,
   }, { assertPrivatePath: () => {}, syncDirectory: () => {} });
 };
 const writeCursor = (job, basePath, cursor) => {
@@ -146,6 +146,7 @@ const makeFixture = ({
   currentCursor = "photos/2026/b.jpg",
   previousGenerated = false,
   generated = false,
+  auditOutcome = "generated",
   sliceSummary,
 } = {}) => {
   const stateRoot = makeRoot();
@@ -179,7 +180,7 @@ const makeFixture = ({
   if (currentCursor !== null || previousCursor === null) {
     writeCursor(job, job.basePaths.checkpointPath, currentCursor);
   }
-  if (generated) makeAuditPair(job, paths.auditPath, "b".repeat(32));
+  if (generated) makeAuditPair(job, paths.auditPath, "b".repeat(32), auditOutcome);
   const input = {
     plan,
     planPath,
@@ -252,7 +253,6 @@ test("accepts zero-object completion and non-generating terminal categories", as
   assert.equal(empty.context().summary.examined, 0);
 
   for (const [label, category] of [
-    ["already-present", "alreadyPresent"],
     ["unsupported", "unsupported"],
     ["oversize", "oversize"],
   ]) {
@@ -270,6 +270,31 @@ test("accepts zero-object completion and non-generating terminal categories", as
   assert.equal(paused.context().summary.category, "paused-cap");
 });
 
+test("accepts a conditional PUT collision as already-present with a not-generated audit pair", () => {
+  const fixture = makeFixture({
+    previousGenerated: true,
+    generated: true,
+    auditOutcome: "not-generated",
+    sliceSummary: summary("completed", { examined: 1, alreadyPresent: 1 }),
+  });
+  const context = fixture.context();
+  assert.equal(context.summary.generated, 0);
+  assert.equal(context.summary.alreadyPresent, 1);
+});
+
+test("accepts an initial HEAD already-present result without any audit pair", () => {
+  const fixture = makeFixture({
+    sliceSummary: summary("completed", { examined: 1, alreadyPresent: 1 }),
+  });
+  const auditPath = recipeStatePaths({
+    recipeId: "v2",
+    checkpointPath: fixture.job.basePaths.checkpointPath,
+    auditPath: fixture.job.basePaths.auditPath,
+  }).auditPath;
+  assert.equal(fs.existsSync(auditPath), false);
+  assert.equal(fixture.context().summary.alreadyPresent, 1);
+});
+
 test("fails closed on no cursor progress, generated-count mismatch, and pending intent", () => {
   const noProgress = makeFixture({
     currentCursor: "photos/2026/a.jpg",
@@ -282,6 +307,25 @@ test("fails closed on no cursor progress, generated-count mismatch, and pending 
     sliceSummary: summary("completed", { examined: 1, alreadyPresent: 1 }),
   });
   assert.throws(() => wrongCount.context(), { code: "summary-mismatch" });
+
+  const missingAlreadyPresentCount = makeFixture({
+    generated: true,
+    auditOutcome: "not-generated",
+    sliceSummary: summary("completed", { examined: 1, unsupported: 1 }),
+  });
+  assert.throws(() => missingAlreadyPresentCount.context(), { code: "summary-mismatch" });
+
+  const extraOutcomeRecords = makeFixture({
+    sliceSummary: summary("completed", { examined: 2, alreadyPresent: 1, unsupported: 1 }),
+  });
+  const extraAuditPath = recipeStatePaths({
+    recipeId: "v2",
+    checkpointPath: extraOutcomeRecords.job.basePaths.checkpointPath,
+    auditPath: extraOutcomeRecords.job.basePaths.auditPath,
+  }).auditPath;
+  makeAuditPair(extraOutcomeRecords.job, extraAuditPath, "d".repeat(32), "not-generated");
+  makeAuditPair(extraOutcomeRecords.job, extraAuditPath, "e".repeat(32), "not-generated");
+  assert.throws(() => extraOutcomeRecords.context(), { code: "summary-mismatch" });
 
   const pending = makeFixture({
     currentCursor: "photos/2026/b.jpg",
@@ -309,6 +353,17 @@ test("fails closed on no cursor progress, generated-count mismatch, and pending 
     derivedKey,
   }, { assertPrivatePath: () => {}, syncDirectory: () => {} });
   assert.throws(() => pending.context(), { code: "unknown-write-outcome" });
+
+  const unknownOutcome = makeFixture({
+    sliceSummary: summary("completed", { examined: 1, alreadyPresent: 1 }),
+  });
+  const unknownAuditPath = recipeStatePaths({
+    recipeId: "v2",
+    checkpointPath: unknownOutcome.job.basePaths.checkpointPath,
+    auditPath: unknownOutcome.job.basePaths.auditPath,
+  }).auditPath;
+  makeAuditPair(unknownOutcome.job, unknownAuditPath, "f".repeat(32), "unknown");
+  assert.throws(() => unknownOutcome.context(), { code: "unknown-write-outcome" });
 });
 
 test("rejects a held writer lock and credential-free local validation stays offline", async () => {

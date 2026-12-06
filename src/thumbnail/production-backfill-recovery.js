@@ -208,8 +208,8 @@ const captureFileManifest = (campaign, job, options = {}) => Object.fromEntries(
   ]),
 );
 
-const countGenerated = (audit) => [...audit.intents.values()]
-  .filter((intent) => intent.outcome === "generated")
+const countOutcome = (audit, outcome) => [...audit.intents.values()]
+  .filter((intent) => intent.outcome === outcome)
   .length;
 
 const parseRecoverySliceSummary = (value, maxObjects, jobIndex) => {
@@ -385,7 +385,11 @@ const validateSnapshotInput = ({
   const previousAuditSummary = (() => {
     const audit = readAudit(job.backupPaths.auditPath, job, { assertPrivatePathImpl });
     assertResolvedAudit(audit);
-    return { generated: countGenerated(audit), records: audit.records.length };
+    return {
+      generated: countOutcome(audit, "generated"),
+      notGenerated: countOutcome(audit, "not-generated"),
+      records: audit.records.length,
+    };
   })();
   const currentAudit = readAudit(job.paths.auditPath, job, { assertPrivatePathImpl });
   assertResolvedAudit(currentAudit);
@@ -410,13 +414,22 @@ const validateSnapshotInput = ({
     }
   }
 
-  const generatedDelta = countGenerated(currentAudit) - previousAuditSummary.generated;
+  const generatedDelta = countOutcome(currentAudit, "generated") - previousAuditSummary.generated;
+  const notGeneratedDelta = countOutcome(currentAudit, "not-generated")
+    - previousAuditSummary.notGenerated;
   const auditRecordDelta = currentAudit.records.length - previousAuditSummary.records;
   if (
     generatedDelta < 0
+    || notGeneratedDelta < 0
     || generatedDelta !== summary.generated
-    || auditRecordDelta !== summary.generated * 2
-    || (!previousAuditStat && summary.generated === 0 && currentAuditStat)
+    || notGeneratedDelta > summary.alreadyPresent
+    || auditRecordDelta !== (generatedDelta + notGeneratedDelta) * 2
+    || (
+      !previousAuditStat
+      && summary.generated === 0
+      && notGeneratedDelta === 0
+      && currentAuditStat
+    )
   ) {
     throw recoveryError("summary-mismatch");
   }

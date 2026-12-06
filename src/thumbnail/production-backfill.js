@@ -95,7 +95,11 @@ const validatePrefix = (prefix) => {
   return prefix;
 };
 
-const loadProductionBackfillConfig = (env, recipeId = "v1") => {
+const loadProductionBackfillConfig = (
+  env,
+  recipeId = "v1",
+  { requireCredentials = true, localOnly = false } = {},
+) => {
   const config = Object.fromEntries(
     Object.entries(CONFIG_KEYS).map(([key, envName]) => [key, env[envName]]),
   );
@@ -114,8 +118,7 @@ const loadProductionBackfillConfig = (env, recipeId = "v1") => {
       "stage",
       "destinationBucket",
       "destinationRegion",
-      "accessKeyId",
-      "secretAccessKey",
+      ...(requireCredentials ? ["accessKeyId", "secretAccessKey"] : []),
     ];
     if (
       requiredWithoutLegacySource.some((key) => !isSafeValue(config[key]))
@@ -139,16 +142,18 @@ const loadProductionBackfillConfig = (env, recipeId = "v1") => {
   }
   }
 
-  for (const [name, value] of Object.entries(env)) {
-    if (
-      (name.startsWith("WASABI_")
-        || name.startsWith("THUMBNAIL_TEST_")
-        || name.startsWith("THUMBNAIL_PRD_PREFLIGHT_")
-        || FORBIDDEN_ENV_NAMES.has(name))
-      && value !== undefined
-      && value !== ""
-    ) {
-      throw new Error("forbidden-credential-provider");
+  if (!localOnly) {
+    for (const [name, value] of Object.entries(env)) {
+      if (
+        (name.startsWith("WASABI_")
+          || name.startsWith("THUMBNAIL_TEST_")
+          || name.startsWith("THUMBNAIL_PRD_PREFLIGHT_")
+          || FORBIDDEN_ENV_NAMES.has(name))
+        && value !== undefined
+        && value !== ""
+      ) {
+        throw new Error("forbidden-credential-provider");
+      }
     }
   }
 
@@ -1274,6 +1279,7 @@ module.exports = {
   runProductionBackfill,
   validateBucket,
   validatePrefix,
+  assertPrivatePath,
   validatePrivateFilePath,
   validateSourceScope,
   validateStatePaths,

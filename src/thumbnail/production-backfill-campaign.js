@@ -120,6 +120,8 @@ const validateCampaignPlan = ({
   planPath,
   env = process.env,
   stateRoot = path.join(path.sep, "state"),
+  localOnly = false,
+  verifyBackups = true,
   validatePlanFile = validatePrivateFilePath,
   validatePaths = validateStatePaths,
   lstatImpl = fs.lstatSync,
@@ -135,7 +137,10 @@ const validateCampaignPlan = ({
   const canonicalPlanPath = validatePlanFile(planPath);
   if (!isContainedPath(realRoot, canonicalPlanPath)) throw new Error("invalid-plan-path");
 
-  const config = loadProductionBackfillConfig(env, "v2");
+  const config = loadProductionBackfillConfig(env, "v2", {
+    requireCredentials: !localOnly,
+    localOnly,
+  });
   if (!config._prdV2) throw new Error("source-enrollment-required");
   const statePathKeys = new Set([pathKey(canonicalPlanPath)]);
   const jobs = [];
@@ -250,8 +255,10 @@ const validateCampaignPlan = ({
     maxSlices: plan.maxSlices,
     planPath: canonicalPlanPath,
   };
-  for (const job of jobs) {
-    verifyStateBackup(job, { lstatImpl, readFileImpl });
+  if (verifyBackups) {
+    for (const job of jobs) {
+      verifyStateBackup(job, { lstatImpl, readFileImpl });
+    }
   }
   return validated;
 };

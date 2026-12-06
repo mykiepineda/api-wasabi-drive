@@ -1,16 +1,16 @@
-# Wasabi Drive backend — GitHub Copilot instructions (Phase 8D-D Task 2B)
+# Wasabi Drive backend — GitHub Copilot instructions (Phase 8D-D Task 3D-A)
 
 ## Authority and baseline
 
 Follow `AGENTS.md` first. The owner controls architecture, permissions, Git integration and production operations. Preserve Node.js 24, CommonJS, the existing Express/Lambda/Serverless deployment, Wasabi S3-compatible storage, and route/service/storage boundaries. Prefer the smallest incremental change over new infrastructure or abstractions. The authoritative source is the owner's current locally checked-out, protected-`master`-derived feature branch; the last externally reviewed Task 2A.2 ZIP predates its README update and merge.
 
-**Current task:** Task 2B — one local, explicitly approved v2 backfill campaign, sequential 1–250-object invocations, operator stop/resume, independent private job state and strict failure/no-progress gates. Task 2A.2's v2 cap is already merged and TEST-validated. Do **not** implement the follow-on cloud-based Automated Thumbnail Lifecycle in this branch.
+**Current task:** Task 3D-A — a local recovery helper for one successful bounded v2 slice: validate state and summary reconciliation, require a verified independent recovery snapshot, and explicitly refresh the paired checkpoint/audit backups. Preserve the existing campaign and backfill execution behavior by default. This is code and offline tests only; do **not** implement Task 3D-B's host wrapper or the cloud-based Automated Thumbnail Lifecycle.
 
 ## Branch and coding agent
 
-- Work only on `feature/v2-backfill-campaign-continuation`, created by the owner from the updated `origin/master`. Check current branch, HEAD, ancestry and worktree before editing; protect unrelated existing changes. Never edit `master`.
+- Work only on the owner-authorized focused feature branch derived from the updated `origin/master`. Check current branch, HEAD, ancestry and worktree before editing; protect unrelated existing changes. Never edit `master`.
 - Use VS Code Copilot **Interactive + Assisted**. Approve local file edits and offline tests as necessary; respect denied tool calls. Do not auto-approve broad terminal, Docker or cloud tools.
-- Agent may edit only narrowly relevant CLI, coordinator, shared backfill state handling, tests and documentation. Do not commit, push, create PRs, merge, deploy, run integration tests, contact AWS/Wasabi or access real Docker production state. Owner manually exports feature-branch ZIP for ChatGPT review.
+- Agent may edit only narrowly relevant local recovery CLI/helper, shared backfill state validation, tests and documentation. Do not commit, push, create PRs, merge, deploy, run integration tests, contact AWS/Wasabi or access real Docker production state. Owner manually exports the feature-branch ZIP for ChatGPT review.
 
 ## Invariants that must survive
 
@@ -24,8 +24,8 @@ Follow `AGENTS.md` first. The owner controls architecture, permissions, Git inte
 
 ## Code boundaries and validation
 
-Implement the coordinator as a small, testable local CommonJS entry point reusing existing production backfill CLI/service/storage instead of duplicating image processing or adding services, databases, queues or dependencies. The default plan operation must not contact the provider. Use an unambiguous paired campaign execution confirmation for any future live run; **this task is code-only and grants no live authorization**. Keep summary output aggregate and sanitized.
+Implement the recovery helper as a small, testable local CommonJS entry point reusing existing campaign-plan, checkpoint, audit, fingerprint and private-path validation. Do not duplicate image processing or add services, databases, queues or dependencies. Default validation must not contact the provider or require dedicated Wasabi credentials. Paired-backup refresh requires an independent verified snapshot and its own explicit confirmation; **this task is code-only and grants no live authorization**. Keep all output sanitized.
 
-Add mocked/offline tests for real scope checkpoint compatibility, strict private plan validation, sequential batch/job transitions, fresh Sydney catch-up, original v1-scope v2 generation, existing-derivative skips, stop/resume, failed/unknown state, no progress, finite limits and no sensitive output. Preserve current tests; run Node.js 24 `npm test`, `node --check` and `git diff --check`, with synthetic benchmark where feasible. Stop if an unsafe state migration, policy expansion or cloud access would be required.
+Add mocked/offline tests for checkpoint/audit scope and version, incremental generated-count reconciliation, non-generating outcomes, zero-object completion, cursor progress, lock conflicts, snapshot integrity/independence, partial two-file rotation, fsync/rename failures and sanitized errors. Preserve existing behavior and tests; run Node.js 24 `npm test`, `node --check` and `git diff --check`. Stop if an unsafe state migration, policy expansion or cloud access would be required.
 
 Leave changes uncommitted for owner review. The owner commits and pushes feature branch only after local review; a protected-`master` PR and TEST validation precede any separate PRD operational approval.

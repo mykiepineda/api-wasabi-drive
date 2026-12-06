@@ -72,7 +72,7 @@ const validatePaths = (paths) => {
   const { validateStatePaths } = require("../src/thumbnail/production-backfill");
   return validateStatePaths({ ...paths, assertPrivatePathImpl: () => {} });
 };
-const planFor = (root) => ({
+const planFor = (root, batchLimit = 2) => ({
   version: 1,
   stage: "prd",
   recipe: "v2",
@@ -85,7 +85,7 @@ const planFor = (root) => ({
     auditPath: path.join(root, "audit.jsonl"),
     checkpointBackupPath: path.join(root, "checkpoint-backup.json"),
     auditBackupPath: path.join(root, "audit-backup.jsonl"),
-    batchLimit: 2,
+    batchLimit,
   }],
 });
 const summary = (category, counts = {}) => ({
@@ -147,11 +147,12 @@ const makeFixture = ({
   previousGenerated = false,
   generated = false,
   auditOutcome = "generated",
+  batchLimit = 2,
   sliceSummary,
 } = {}) => {
   const stateRoot = makeRoot();
   const snapshotParent = makeRoot();
-  const plan = planFor(stateRoot);
+  const plan = planFor(stateRoot, batchLimit);
   const planPath = path.join(stateRoot, "plan.json");
   fs.writeFileSync(planPath, JSON.stringify(plan), { mode: 0o600 });
   const campaign = validateCampaignPlan({
@@ -293,6 +294,32 @@ test("accepts an initial HEAD already-present result without any audit pair", ()
   }).auditPath;
   assert.equal(fs.existsSync(auditPath), false);
   assert.equal(fixture.context().summary.alreadyPresent, 1);
+});
+
+test("reconciles mixed generated, collision, initial HEAD, and unsupported outcomes", () => {
+  const fixture = makeFixture({
+    previousGenerated: true,
+    generated: true,
+    batchLimit: 4,
+    sliceSummary: summary("completed", {
+      examined: 4,
+      generated: 1,
+      alreadyPresent: 2,
+      unsupported: 1,
+    }),
+  });
+  const auditPath = recipeStatePaths({
+    recipeId: "v2",
+    checkpointPath: fixture.job.basePaths.checkpointPath,
+    auditPath: fixture.job.basePaths.auditPath,
+  }).auditPath;
+  makeAuditPair(fixture.job, auditPath, "c".repeat(32), "not-generated");
+
+  const result = fixture.context();
+  assert.equal(result.summary.generated, 1);
+  assert.equal(result.summary.alreadyPresent, 2);
+  assert.equal(result.summary.unsupported, 1);
+  assert.equal(result.summary.examined, 4);
 });
 
 test("fails closed on no cursor progress, generated-count mismatch, and pending intent", () => {

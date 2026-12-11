@@ -5,6 +5,7 @@ const os = require("node:os");
 const path = require("node:path");
 const {
   appendAuditRecord,
+  acquireWriterLock,
   buildCheckpoint,
   recipeStatePaths,
   writeCheckpointAtomically,
@@ -227,6 +228,33 @@ const makeFixture = ({
     snapshotPath,
     stateRoot,
   };
+};
+
+const cleanupCapturedLock = (lock) => {
+  let metadata;
+  try {
+    metadata = fs.lstatSync(lock.path);
+  } catch (error) {
+    if (error.code === "ENOENT") return true;
+    throw error;
+  }
+  const isOwnedLock = (stat) =>
+    stat.isFile()
+    && !stat.isSymbolicLink()
+    && stat.nlink === 1
+    && stat.dev === lock.dev
+    && stat.ino === lock.ino;
+  if (!isOwnedLock(metadata) || fs.readFileSync(lock.path, "utf8") !== lock.token) return false;
+  try {
+    fs.fstatSync(lock.descriptor);
+    fs.closeSync(lock.descriptor);
+  } catch (error) {
+    if (error.code !== "EBADF") throw error;
+  }
+  metadata = fs.lstatSync(lock.path);
+  if (!isOwnedLock(metadata) || fs.readFileSync(lock.path, "utf8") !== lock.token) return false;
+  fs.unlinkSync(lock.path);
+  return true;
 };
 
 test("reconciles a generated delta against the previous paired state, not the full audit", () => {
@@ -517,8 +545,140 @@ test("recovery CLI requires a verified bundle and a separate paired-refresh conf
     category: "recovery-boundary-ready",
     jobIndex: 1,
   });
+  assert.throws(() => fs.lstatSync(fixture.input.lockPath), { code: "ENOENT" });
   assert.equal(output.join("").includes(fixture.snapshotPath), false);
   verifyBackupPair(fixture.job, { assertPrivatePathImpl: () => {} });
+});
+
+test("recovery CLI completes a real writer-lock lifecycle", async () => {
+  const fixture = makeFixture({
+    generated: true,
+    sliceSummary: summary("completed", { examined: 1, generated: 1 }),
+  });
+  let lock;
+  const output = [];
+  try {
+    const code = await main([
+      "--plan", fixture.planPath,
+      "--job-index", "1",
+      "--slice-summary-json", JSON.stringify(fixture.input.sliceSummary),
+      "--create-snapshot",
+      "--snapshot-path", fixture.snapshotPath,
+    ], {
+      env: localEnv(),
+      stateRoot: fixture.stateRoot,
+      validatePlanFile,
+      validatePaths,
+      assertPrivatePathImpl: () => {},
+      lockPath: fixture.input.lockPath,
+      acquireLock: () => {
+        lock = acquireWriterLock({
+          lockPath: fixture.input.lockPath,
+          syncDirectoryImpl: () => {},
+          assertPrivatePathImpl: () => {},
+        });
+        return lock;
+      },
+      statImpl: fixture.snapshotOptions.statImpl,
+      syncDirectoryImpl: () => {},
+      snapshotOptions: fixture.snapshotOptions,
+      write: (line) => output.push(line),
+    });
+
+    let descriptorOpen = true;
+    try {
+      fs.fstatSync(lock.descriptor);
+    } catch (error) {
+      if (error.code !== "EBADF") throw error;
+      descriptorOpen = false;
+    }
+    let lockMetadata;
+    try {
+      const metadata = fs.lstatSync(lock.path);
+      lockMetadata = {
+        present: true,
+        regular: metadata.isFile(),
+        identityMatches: metadata.dev === lock.dev && metadata.ino === lock.ino,
+        tokenMatches: fs.readFileSync(lock.path, "utf8") === lock.token,
+      };
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+      lockMetadata = { present: false };
+    }
+    assert.equal(code, 0, JSON.stringify({
+      cli: output[0],
+      releaseExport: typeof require("../src/thumbnail/production-backfill").releaseWriterLock,
+      descriptorOpen,
+      lock: lockMetadata,
+    }));
+    assert.deepEqual(JSON.parse(output[0]), {
+      category: "snapshot-created",
+      jobIndex: 1,
+    });
+    assert.throws(() => fs.lstatSync(fixture.input.lockPath), { code: "ENOENT" });
+  } finally {
+    if (lock && !cleanupCapturedLock(lock)) {
+      const index = temporaryRoots.indexOf(fixture.stateRoot);
+      if (index >= 0) temporaryRoots.splice(index, 1);
+    }
+  }
+});
+
+test("recovery CLI maps a post-release absence-check error after real release", async () => {
+  const fixture = makeFixture({
+    generated: true,
+    sliceSummary: summary("completed", { examined: 1, generated: 1 }),
+  });
+  let lockChecks = 0;
+  let injectedError;
+  const output = [];
+  const lstatImpl = (target) => {
+    if (target === fixture.input.lockPath) {
+      lockChecks += 1;
+      if (lockChecks === 2) {
+        injectedError = Object.assign(
+          new Error("synthetic post-release metadata failure"),
+          { code: "EIO", syscall: "lstat" },
+        );
+        throw injectedError;
+      }
+    }
+    return fs.lstatSync(target);
+  };
+  const code = await main([
+    "--plan", fixture.planPath,
+    "--job-index", "1",
+    "--slice-summary-json", JSON.stringify(fixture.input.sliceSummary),
+    "--create-snapshot",
+    "--snapshot-path", fixture.snapshotPath,
+  ], {
+    env: localEnv(),
+    stateRoot: fixture.stateRoot,
+    validatePlanFile,
+    validatePaths,
+    assertPrivatePathImpl: () => {},
+    lockPath: fixture.input.lockPath,
+    acquireLock: () => acquireWriterLock({
+      lockPath: fixture.input.lockPath,
+      syncDirectoryImpl: () => {},
+      assertPrivatePathImpl: () => {},
+    }),
+    lstatImpl,
+    statImpl: fixture.snapshotOptions.statImpl,
+    syncDirectoryImpl: () => {},
+    snapshotOptions: fixture.snapshotOptions,
+    write: (line) => output.push(line),
+  });
+
+  assert.equal(code, 1);
+  assert.deepEqual(JSON.parse(output[0]), {
+    category: "failed",
+    code: "writer-lock-conflict",
+  });
+  assert.equal(lockChecks, 2);
+  assert.equal(injectedError.code, "EIO");
+  assert.equal(injectedError.syscall, "lstat");
+  assert.throws(() => fs.lstatSync(fixture.input.lockPath), { code: "ENOENT" });
 });
 
 test("requires a separate-volume snapshot and rejects malformed audit or private state", () => {

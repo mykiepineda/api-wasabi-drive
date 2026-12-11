@@ -1276,6 +1276,7 @@ module.exports = {
   processingFingerprint,
   recipeStatePaths,
   readCheckpoint,
+  releaseWriterLock,
   runProductionBackfill,
   validateBucket,
   validatePrefix,
